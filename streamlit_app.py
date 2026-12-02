@@ -626,12 +626,58 @@ if relevant_files:
     for file in relevant_files:
         df = pd.read_csv(file)
         all_data.append(df)
-        # For points win
+        # For points win - use tiebreaker rules when points are tied
         drafter_sums = df.groupby('Drafter')['current_points'].sum()
         max_points = drafter_sums.max()
-        winners = drafter_sums[drafter_sums == max_points].index
-        for winner in winners:
-            points_wins[winner] += 1
+        potential_winners = drafter_sums[drafter_sums == max_points].index.tolist()
+        
+        # If there's a tie, apply tiebreaker rules
+        if len(potential_winners) > 1:
+            tiebreaker_stats = {}
+            for drafter in ['Alex', 'Dave', 'Stu']:
+                drafter_data = df[df['Drafter'] == drafter]
+                
+                top5_count = normalize_flag(drafter_data['top_5']).sum()
+                top10_count = normalize_flag(drafter_data['top_10']).sum()
+                top25_count = (pd.to_numeric(drafter_data['current_points'], errors='coerce').fillna(0) >= 7).sum()
+                made_cut_count = normalize_flag(drafter_data['make_cut']).sum()
+                
+                # Find best finish
+                positions = drafter_data['current_pos'].astype(str).str.strip()
+                best_finish_num = float('inf')
+                for pos in positions:
+                    pos_clean = pos.replace('T', '').strip()
+                    if pos_clean and pos_clean not in ['CUT', 'MC', 'WD', '']:
+                        try:
+                            pos_num = int(pos_clean)
+                            if pos_num < best_finish_num:
+                                best_finish_num = pos_num
+                        except ValueError:
+                            continue
+                
+                tiebreaker_stats[drafter] = {
+                    'top_5': int(top5_count),
+                    'top_10': int(top10_count),
+                    'top_25': int(top25_count),
+                    'made_cut': int(made_cut_count),
+                    'best_finish_num': best_finish_num if best_finish_num != float('inf') else None
+                }
+            
+            # Sort tied drafters by tiebreaker rules
+            tied_drafters = [d for d in potential_winners]
+            tied_drafters.sort(key=lambda name: (
+                -tiebreaker_stats[name]['top_5'],
+                -tiebreaker_stats[name]['top_10'],
+                -tiebreaker_stats[name]['top_25'],
+                -tiebreaker_stats[name]['made_cut'],
+                tiebreaker_stats[name]['best_finish_num'] if tiebreaker_stats[name]['best_finish_num'] else float('inf')
+            ))
+            # Only credit the actual winner (first after tiebreaker)
+            points_wins[tied_drafters[0]] += 1
+        else:
+            # No tie, just credit the winner
+            for winner in potential_winners:
+                points_wins[winner] += 1
 
         # Winner count is counted once per draft when a drafter has at least one winner.
         win_by_drafter = df.groupby('Drafter')['win'].sum()
