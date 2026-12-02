@@ -116,6 +116,156 @@ def style_live_rows(row):
         color = 'rgba(0, 100, 0, 0.2)'  # darkest green, semi-transparent
     return [f'background-color: {color}; color: white'] * len(row)
 
+def calculate_tiebreaker_stats(df):
+    """Calculate tiebreaker statistics for each drafter from tournament results."""
+    # Read the most recent tournament CSV file (sorted by modification time)
+    import os
+    relevant_files = [f for f in os.listdir('.') if 'drafted_points_result' in f and f.endswith('.csv')]
+    if not relevant_files:
+        return {}
+    
+    # Get the most recently modified file (current tournament)
+    most_recent_file = max(relevant_files, key=lambda f: os.path.getmtime(f))
+    df_tournament = pd.read_csv(most_recent_file)
+    
+    tiebreaker_stats = {}
+    for drafter in ['Alex', 'Dave', 'Stu']:
+        drafter_data = df_tournament[df_tournament['Drafter'] == drafter]
+        
+        # Normalize flags (some files use 0/100, others use 0/1)
+        def normalize_flag(series):
+            vals = pd.to_numeric(series, errors='coerce').fillna(0)
+            vals = vals.where(vals <= 1, vals / 100.0)
+            return (vals > 0).astype(int)
+        
+        top5_count = normalize_flag(drafter_data['top_5']).sum()
+        top10_count = normalize_flag(drafter_data['top_10']).sum()
+        top25_count = (pd.to_numeric(drafter_data['current_points'], errors='coerce').fillna(0) >= 7).sum()
+        made_cut_count = normalize_flag(drafter_data['make_cut']).sum()
+        
+        # Find highest finisher (best position)
+        positions = drafter_data['current_pos'].astype(str).str.strip()
+        # Extract position number from strings like "T2", "5", "CUT", etc.
+        best_finish = None
+        best_finish_num = float('inf')
+        
+        for pos in positions:
+            # Remove 'T' prefix if exists
+            pos_clean = pos.replace('T', '').strip()
+            # Skip non-numeric positions
+            if pos_clean and pos_clean not in ['CUT', 'MC', 'WD', '']:
+                try:
+                    pos_num = int(pos_clean)
+                    if pos_num < best_finish_num:
+                        best_finish_num = pos_num
+                        best_finish = pos
+                except ValueError:
+                    continue
+        
+        tiebreaker_stats[drafter] = {
+            'top_5': int(top5_count),
+            'top_10': int(top10_count),
+            'top_25': int(top25_count),
+            'made_cut': int(made_cut_count),
+            'best_finish': best_finish,
+            'best_finish_num': best_finish_num if best_finish_num != float('inf') else None
+        }
+    
+    return tiebreaker_stats
+
+def compare_tiebreakers(stats1, stats2):
+    """
+    Compare two drafter's tiebreaker stats.
+    Returns: 1 if stats1 wins, -1 if stats2 wins, 0 if tied
+    
+    Tiebreaker order:
+    1. Most top 5s
+    2. Most top 10s
+    3. Most top 25s
+    4. Most made cuts
+    5. Best (lowest) finish position
+    """
+    if stats1['top_5'] > stats2['top_5']:
+        return 1
+    elif stats1['top_5'] < stats2['top_5']:
+        return -1
+    
+    if stats1['top_10'] > stats2['top_10']:
+        return 1
+    elif stats1['top_10'] < stats2['top_10']:
+        return -1
+    
+    if stats1['top_25'] > stats2['top_25']:
+        return 1
+    elif stats1['top_25'] < stats2['top_25']:
+        return -1
+    
+    if stats1['made_cut'] > stats2['made_cut']:
+        return 1
+    elif stats1['made_cut'] < stats2['made_cut']:
+        return -1
+    
+    # Compare best finishes
+    if stats1['best_finish_num'] is not None and stats2['best_finish_num'] is not None:
+        if stats1['best_finish_num'] < stats2['best_finish_num']:
+            return 1
+        elif stats1['best_finish_num'] > stats2['best_finish_num']:
+            return -1
+    
+    return 0  # Still tied
+
+def determine_winner_with_tiebreakers(alex_pts, dave_pts, stu_pts, tiebreaker_stats):
+    """Determine standings with tiebreaker rules applied."""
+    drafters_pts = [
+        ('Alex', alex_pts),
+        ('Dave', dave_pts),
+        ('Stu', stu_pts)
+    ]
+    
+    # Sort primarily by points
+    sorted_drafters = sorted(drafters_pts, key=lambda x: x[1], reverse=True)
+    
+    # Group by points value to identify ties
+    final_ranking = []
+    i = 0
+    while i < len(sorted_drafters):
+        current_name, current_pts = sorted_drafters[i]
+        tie_group = [(current_name, current_pts)]
+        
+        # Find all others with the same points
+        j = i + 1
+        while j < len(sorted_drafters) and sorted_drafters[j][1] == current_pts:
+            tie_group.append(sorted_drafters[j])
+            j += 1
+        
+        # If there's a tie, apply tiebreaker rules
+        if len(tie_group) > 1:
+            def compare_func(name1_name2):
+                name1 = name1_name2[0]
+                for j in range(len(tie_group)):
+                    if tie_group[j][0] == name1:
+                        name2 = tie_group[(j+1) % len(tie_group)][0]
+                        result = compare_tiebreakers(tiebreaker_stats[name1], tiebreaker_stats[name2])
+                        return -result  # Negate for reverse sort (better = higher)
+                return 0
+            
+            # Sort by tiebreaker
+            tie_group_names = [t[0] for t in tie_group]
+            tie_group_names.sort(key=lambda name: (
+                -tiebreaker_stats[name]['top_5'],
+                -tiebreaker_stats[name]['top_10'],
+                -tiebreaker_stats[name]['top_25'],
+                -tiebreaker_stats[name]['made_cut'],
+                tiebreaker_stats[name]['best_finish_num'] if tiebreaker_stats[name]['best_finish_num'] else float('inf')
+            ))
+            final_ranking.extend([(name, current_pts) for name in tie_group_names])
+        else:
+            final_ranking.extend(tie_group)
+        
+        i = j
+    
+    return final_ranking
+
 def style_drafter_live_rows(row):
     styles = [''] * len(row)  # default no style
     # Columns: ['Round', 'Alex', 'Alex Points', 'Dave', 'Dave Points', 'Stu', 'Stu Points']
@@ -183,29 +333,33 @@ def style_drafter_live_rows(row):
     
     # Special handling for Total points row
     if row['Round'] == 'Total points':
-        points_values = [row['Alex Points'], row['Dave Points'], row['Stu Points']]
-        sorted_values = sorted(set(points_values), reverse=True)  # unique sorted descending
-        if len(sorted_values) >= 3:
-            max_val = sorted_values[0]
-            second_val = sorted_values[1]
-            min_val = sorted_values[2]
-        elif len(sorted_values) == 2:
-            max_val = sorted_values[0]
-            second_val = sorted_values[1]
-            min_val = sorted_values[1]  # if only two unique, second and min same
-        else:
-            max_val = sorted_values[0]
-            second_val = sorted_values[0]
-            min_val = sorted_values[0]
+        # Calculate tiebreaker stats
+        tiebreaker_stats = calculate_tiebreaker_stats(None)
         
-        for i, col in enumerate(['Alex Points', 'Dave Points', 'Stu Points']):
-            val = row[col]
-            if val == max_val:
-                styles[2 + i*2] = 'background-color: darkgreen; color: white'
-            elif val == second_val:
-                styles[2 + i*2] = 'background-color: darkgoldenrod; color: white'
-            elif val == min_val:
-                styles[2 + i*2] = 'background-color: darkred; color: white'
+        # Determine ranking with tiebreakers
+        ranking = determine_winner_with_tiebreakers(
+            row['Alex Points'],
+            row['Dave Points'],
+            row['Stu Points'],
+            tiebreaker_stats
+        )
+        
+        # Map drafter names to column positions
+        drafter_col_map = {
+            'Alex': 2,
+            'Dave': 4,
+            'Stu': 6
+        }
+        
+        # Apply colors based on ranking
+        for rank_idx, (drafter_name, _) in enumerate(ranking):
+            col_idx = drafter_col_map[drafter_name]
+            if rank_idx == 0:
+                styles[col_idx] = 'background-color: darkgreen; color: white'
+            elif rank_idx == 1:
+                styles[col_idx] = 'background-color: darkgoldenrod; color: white'
+            else:
+                styles[col_idx] = 'background-color: darkred; color: white'
     
     return styles
 
@@ -452,7 +606,7 @@ st.dataframe(draft_results, width='stretch', hide_index=True)
 # Season standings
 st.markdown('<a id="season-standings"></a>', unsafe_allow_html=True)
 st.subheader("Season Standings")
-st.write("Updated November 23rd, 2026 after RSM completion.")
+st.write("Updated December 1st, 2026 after Australian PGA completion.")
 
 import os
 relevant_files = [f for f in os.listdir('.') if 'drafted_points_result' in f and f.endswith('.csv')]
@@ -521,11 +675,11 @@ if relevant_files:
     avg_stats['Tournaments Played'] = str(total_drafts)
     avg_stats['Avg Weekly Points'] = avg_stats['avg_weekly_points'].round(1).map(lambda x: f"{x:.1f}")
     avg_stats['Total Season Points'] = avg_stats['total_season_points'].astype(str)
-    avg_stats['Season Earnings'] = avg_stats['Drafter'].map({'Alex': '$90', 'Dave': '$210', 'Stu': '$130'})
+    avg_stats['Season Earnings'] = avg_stats['Drafter'].map({'Alex': '$100', 'Dave': '$210', 'Stu': '$130'})
     display_stats = avg_stats[['Drafter', 'Made Cut %', 'Top 25 %', 'Top 10 %', 'Top 5 %', 'Winner %', 'Winner Count', 'Points Win %', 'Points Win Count', 'Tournaments Played', 'Avg Weekly Points', 'Total Season Points', 'Season Earnings']].set_index('Drafter').T
     display_stats.index = ['Made Cut', 'Top 25', 'Top 10', 'Top 5', 'Winners %', 'Winners', 'Points Wins %', 'Points Wins', 'Tournaments Played', 'Avg Weekly Points', 'Total Season Points', 'Season Earnings']
     # Add Geography Wins row
-    geography_wins = pd.Series({'Alex': 8, 'Dave': 7, 'Stu': 27})
+    geography_wins = pd.Series({'Alex': 9, 'Dave': 7, 'Stu': 27})
     display_stats.loc['Geography Wins'] = geography_wins
     
     def highlight_rank(s):
@@ -634,6 +788,18 @@ points['Finishing Position'] = points['Finishing Position'].replace({
 st.dataframe(points, hide_index=True)
 # st.dataframe(points.style.hide_index(), width='stretch')
 
+st.subheader("Tournament Tiebreaker Rules")
+st.markdown("""
+When two or more drafters have the same total points in a tournament, the following tiebreaker rules are applied in order:
+
+1. **Most Top 5 Finishes** - Who has more players in the top 5
+2. **Most Top 10 Finishes** - Who has more players in the top 10
+3. **Most Top 25 Finishes** - Who has more players in the top 25
+4. **Most Made Cuts** - Who has more players who made the cut
+5. **Best Finishing Position** - Who has the best (lowest) individual finisher
+
+Example: In the AusPGA 2026 Championship, both Alex and Stu finished with 73 points and tied on top 5, top 10, top 25, and made cuts. Alex won the tiebreaker because Alex's best finisher was T2, while Stu's best finisher was T5.
+""")
 
 st.divider()
 
@@ -772,7 +938,7 @@ st.dataframe(dg_pga_pre_tournament_predictions_df.reset_index(drop=True), width=
 st.divider()
 st.markdown('<a id="drafted-players-season-standings"></a>', unsafe_allow_html=True)
 st.subheader("Drafted Players Season Standings")
-st.write("Updated November 23rd, 2026 after RSM completion.")
+st.write("Updated December 1st, 2026 after Australian PGA completion.")
 
 # Load all drafted_points_results CSVs
 import re
@@ -891,7 +1057,7 @@ else:
 st.divider()
 st.markdown('<a id="all-players-season-standings"></a>', unsafe_allow_html=True)
 st.subheader("All Players Season Standings")
-st.write("This table includes all players from all tournaments. Updated November 23rd, 2026 after RSM completion.")
+st.write("This table includes all players from all tournaments. Updated December 1st, 2026 after Australian PGA completion.")
 
 # Find all full_field_points_results CSVs and extract tourney_num and event_name
 import glob
