@@ -82,15 +82,15 @@ st.markdown("### Table of contents")
 # Add new section for Drafted Players Season Standings
 
 toc_sections = [
+    ("Drafter Teams Live-Tournament Scoring Summary", "drafter-live"),
+    ("Drafted Players Detailed Live-Tournament Scoring", "drafted-live"),
+    ("Full Field Detailed Live-Tournament Scoring", "dg-full-field-live"),
+    ("Draft Results", "draft-results"),
     ("Season Standings 2027", "season-standings-2027"),
     ("Drafted Players Season Standings 2027", "drafted-players-season-standings-2027"),
     ("All Players Season Standings 2027", "all-players-season-standings-2027"),
     ("All Players: Performance 2027", "player-performance-2027"),
     ("Drafters Points Gained Per Round 2027", "drafters-points-gained-per-round-2027"),
-    ("Drafter Teams Live-Tournament Scoring Summary", "drafter-live"),
-    ("Drafted Players Detailed Live-Tournament Scoring", "drafted-live"),
-    ("Full Field Detailed Live-Tournament Scoring", "dg-full-field-live"),
-    ("Draft Results", "draft-results"),
     ("Season Standings 2026", "season-standings"),
     ("Drafted Players Season Standings 2026", "drafted-players-season-standings"),
     ("All Players Season Standings 2026", "all-players-season-standings"),
@@ -659,8 +659,6 @@ def build_display_name(series_df: pd.DataFrame) -> pd.Series:
         return series_df['player_first_last'].astype(str)
     return pd.Series(np.nan, index=series_df.index)
 
-render_current_season_tables()
-
 dg_pga_live_predictions_df['player_first_last'] = build_display_name(dg_pga_live_predictions_df)
 # dg_pga_live_predictions_df['projected_points'] = (
 #     dg_pga_live_predictions_df['win'] * 25 +
@@ -877,6 +875,8 @@ draft_results = pd.read_csv(current_draft_results_file())
 st.markdown('<a id="draft-results"></a>', unsafe_allow_html=True)
 st.subheader("Draft Results")
 st.dataframe(draft_results, width='stretch', hide_index=True)
+
+render_current_season_tables()
 
 # Season standings
 st.markdown('<a id="season-standings"></a>', unsafe_allow_html=True)
