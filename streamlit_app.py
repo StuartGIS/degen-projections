@@ -2,14 +2,36 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import requests
+from pathlib import Path
 # import pulp
 # from pulp import *
 # from io import StringIO
 import json
 
 # DataGolf tour switch: use "euro" for DP World Tour events and "pga" for PGA Tour events.
-# DATAGOLF_TOUR = "pga"
-DATAGOLF_TOUR = "euro"
+DATAGOLF_TOUR = "pga"
+# DATAGOLF_TOUR = "euro"
+ARCHIVE_SEASON = 2026
+CURRENT_SEASON = 2027
+APP_DIR = Path(__file__).resolve().parent
+
+def season_directory(year: int) -> Path:
+    return APP_DIR / str(year)
+
+def season_csv_files(year: int, name_contains: str) -> list[Path]:
+    directory = season_directory(year)
+    if not directory.exists():
+        return []
+    return sorted(
+        path for path in directory.glob("*.csv")
+        if name_contains in path.name
+    )
+
+def current_draft_results_file() -> Path:
+    current_files = season_csv_files(CURRENT_SEASON, "draft_results")
+    if current_files:
+        return max(current_files, key=lambda path: path.stat().st_mtime)
+    return season_directory(ARCHIVE_SEASON) / "AusPGA_draft_results_csv.csv"
 
 st.markdown('<link href="https://fonts.googleapis.com/css2?family=Lobster&display=swap" rel="stylesheet"><h1 style="font-family: \'Lobster\', cursive; color: gold; text-shadow: -1px -1px 0 black, 1px -1px 0 black, -1px 1px 0 black, 1px 1px 0 black;">🏌️‍♂️ Degenerates</h1>', unsafe_allow_html=True)
 st.divider()
@@ -60,13 +82,18 @@ st.markdown("### Table of contents")
 # Add new section for Drafted Players Season Standings
 
 toc_sections = [
+    ("Season Standings 2027", "season-standings-2027"),
+    ("Drafted Players Season Standings 2027", "drafted-players-season-standings-2027"),
+    ("All Players Season Standings 2027", "all-players-season-standings-2027"),
+    ("All Players: Performance 2027", "player-performance-2027"),
+    ("Drafters Points Gained Per Round 2027", "drafters-points-gained-per-round-2027"),
     ("Drafter Teams Live-Tournament Scoring Summary", "drafter-live"),
     ("Drafted Players Detailed Live-Tournament Scoring", "drafted-live"),
     ("Full Field Detailed Live-Tournament Scoring", "dg-full-field-live"),
     ("Draft Results", "draft-results"),
-    ("Season Standings", "season-standings"),
-    ("Drafted Players Season Standings", "drafted-players-season-standings"),
-    ("All Players Season Standings", "all-players-season-standings"),
+    ("Season Standings 2026", "season-standings"),
+    ("Drafted Players Season Standings 2026", "drafted-players-season-standings"),
+    ("All Players Season Standings 2026", "all-players-season-standings"),
     # ("All Players: Performance Last 16 Rounds", "player-performance-last16"),
     # ("Current Event Players: Performance Last 16 Rounds", "current-event-player-performance-last16"),
     ("All Players: Performance 2026", "player-performance-2026"),
@@ -75,7 +102,7 @@ toc_sections = [
     ("Drafter Teams Pre-Tournament Projections Summary", "drafter-pre"),
     ("Drafted Players Detailed Pre-Tournament Projections", "drafted-pre"),
     ("Full Field Detailed Pre-Tournament Projections", "dg-pre-tournament"),
-    ("Drafters Points Gained Per Round", "drafters-points-gained-per-round"),
+    ("Drafters Points Gained Per Round 2026", "drafters-points-gained-per-round"),
     # ("Round Leads", "round-leads")
 ]
 
@@ -118,14 +145,14 @@ def style_live_rows(row):
 
 def calculate_tiebreaker_stats(df):
     """Calculate tiebreaker statistics for each drafter from tournament results."""
-    # Read the most recent tournament CSV file (sorted by modification time)
-    import os
-    relevant_files = [f for f in os.listdir('.') if 'drafted_points_result' in f and f.endswith('.csv')]
+    relevant_files = season_csv_files(CURRENT_SEASON, "drafted_points_result")
+    if not relevant_files:
+        relevant_files = season_csv_files(ARCHIVE_SEASON, "drafted_points_result")
     if not relevant_files:
         return {}
     
     # Get the most recently modified file (current tournament)
-    most_recent_file = max(relevant_files, key=lambda f: os.path.getmtime(f))
+    most_recent_file = max(relevant_files, key=lambda path: path.stat().st_mtime)
     df_tournament = pd.read_csv(most_recent_file)
     
     tiebreaker_stats = {}
@@ -266,6 +293,252 @@ def determine_winner_with_tiebreakers(alex_pts, dave_pts, stu_pts, tiebreaker_st
     
     return final_ranking
 
+def season_summary_frame(year: int) -> pd.DataFrame:
+    files = season_csv_files(year, "drafted_points_result")
+    columns = [
+        "Drafter", "Made Cut %", "Top 25 %", "Top 10 %", "Top 5 %",
+        "Winner %", "Points Win %", "Tournaments Played",
+        "Avg Weekly Points", "Total Season Points",
+    ]
+    if not files:
+        return pd.DataFrame(columns=columns)
+
+    frames = [pd.read_csv(path) for path in files]
+    all_data = pd.concat(frames, ignore_index=True)
+    all_data.columns = [column.lstrip(",") for column in all_data.columns]
+
+    def flag(series: pd.Series) -> pd.Series:
+        values = pd.to_numeric(series, errors="coerce").fillna(0)
+        values = values.where(values <= 1, values / 100)
+        return (values > 0).astype(int)
+
+    all_data["made_cut_flag"] = flag(all_data["make_cut"])
+    all_data["top10_flag"] = flag(all_data["top_10"])
+    all_data["top5_flag"] = flag(all_data["top_5"])
+    all_data["top25_flag"] = (
+        pd.to_numeric(all_data["current_points"], errors="coerce").fillna(0) >= 7
+    ).astype(int)
+
+    summary = all_data.groupby("Drafter").agg(
+        total_players=("Drafter", "size"),
+        made_cut_count=("made_cut_flag", "sum"),
+        top25_count=("top25_flag", "sum"),
+        top10_count=("top10_flag", "sum"),
+        top5_count=("top5_flag", "sum"),
+        total_season_points=("current_points", "sum"),
+    ).reset_index()
+    points_wins = {drafter: 0 for drafter in ("Alex", "Dave", "Stu")}
+    winner_count = {drafter: 0 for drafter in ("Alex", "Dave", "Stu")}
+    for frame in frames:
+        frame.columns = [column.lstrip(",") for column in frame.columns]
+        totals = frame.groupby("Drafter")["current_points"].sum()
+        tied_drafters = totals[totals == totals.max()].index.tolist()
+        if len(tied_drafters) > 1:
+            tiebreaker_stats = {}
+            for drafter in ("Alex", "Dave", "Stu"):
+                drafter_data = frame[frame["Drafter"] == drafter]
+                best_finish = None
+                for position in drafter_data["current_pos"].astype(str):
+                    value = position.replace("T", "").strip()
+                    try:
+                        numeric_position = int(value)
+                    except ValueError:
+                        continue
+                    best_finish = (
+                        numeric_position
+                        if best_finish is None
+                        else min(best_finish, numeric_position)
+                    )
+                tiebreaker_stats[drafter] = {
+                    "top5": int(flag(drafter_data["top_5"]).sum()),
+                    "top10": int(flag(drafter_data["top_10"]).sum()),
+                    "top25": int(
+                        (pd.to_numeric(
+                            drafter_data["current_points"], errors="coerce"
+                        ).fillna(0) >= 7).sum()
+                    ),
+                    "made_cut": int(flag(drafter_data["make_cut"]).sum()),
+                    "best_finish": best_finish if best_finish is not None else float("inf"),
+                }
+            tied_drafters.sort(key=lambda drafter: (
+                -tiebreaker_stats[drafter]["top5"],
+                -tiebreaker_stats[drafter]["top10"],
+                -tiebreaker_stats[drafter]["top25"],
+                -tiebreaker_stats[drafter]["made_cut"],
+                tiebreaker_stats[drafter]["best_finish"],
+            ))
+        if tied_drafters:
+            points_wins[tied_drafters[0]] += 1
+        for drafter, wins in frame.groupby("Drafter")["win"].sum().items():
+            if pd.notna(wins) and float(wins) > 0 and drafter in winner_count:
+                winner_count[drafter] += 1
+
+    total_tournaments = len(files)
+    summary["Made Cut %"] = (summary["made_cut_count"] / summary["total_players"] * 100).round(2).astype(str) + "%"
+    summary["Top 25 %"] = (summary["top25_count"] / summary["total_players"] * 100).round(2).astype(str) + "%"
+    summary["Top 10 %"] = (summary["top10_count"] / summary["total_players"] * 100).round(2).astype(str) + "%"
+    summary["Top 5 %"] = (summary["top5_count"] / summary["total_players"] * 100).round(2).astype(str) + "%"
+    summary["Winner Count"] = summary["Drafter"].map(winner_count)
+    summary["Winner %"] = (summary["Winner Count"] / total_tournaments * 100).round(2).astype(str) + "%"
+    summary["Points Win %"] = summary["Drafter"].map(points_wins).div(total_tournaments).mul(100).round(2).astype(str) + "%"
+    summary["Tournaments Played"] = total_tournaments
+    summary["Avg Weekly Points"] = (summary["total_season_points"] / total_tournaments).round(1)
+    summary["Total Season Points"] = summary["total_season_points"]
+    return summary[columns]
+
+def player_season_standings_frame(year: int, full_field: bool) -> pd.DataFrame:
+    marker = "full_field_points_results" if full_field else "drafted_points_result"
+    files = season_csv_files(year, marker)
+    base_columns = ["Pos", "player_first_last", "Season_Points", "Events"]
+    if not full_field:
+        base_columns += ["Alex", "Dave", "Stu"]
+    if not files:
+        return pd.DataFrame(columns=base_columns)
+
+    frames = []
+    tournament_positions = {}
+    tournament_order = {}
+    for path in files:
+        frame = pd.read_csv(path)
+        frame.columns = [column.lstrip(",") for column in frame.columns]
+        tournament_name = path.name.split("_", 1)[0]
+        tournament_positions[tournament_name] = dict(
+            zip(frame["player_first_last"], frame["current_pos"])
+        )
+        tournament_order[tournament_name] = (
+            int(frame["tourney_num"].iloc[0])
+            if "tourney_num" in frame.columns and pd.notna(frame["tourney_num"].iloc[0])
+            else -1
+        )
+        frames.append(frame)
+
+    all_results = pd.concat(frames, ignore_index=True)
+    event_column = "event_name" if "event_name" in all_results.columns else "tourney_num"
+    stats = all_results.groupby("player_first_last").agg(
+        Season_Points=("current_points", "sum"),
+        Events=(event_column, "nunique"),
+    ).reset_index()
+    if not full_field:
+        drafter_counts = all_results.groupby(["player_first_last", "Drafter"]).size().unstack(fill_value=0)
+        for drafter in ("Alex", "Dave", "Stu"):
+            stats[drafter] = stats["player_first_last"].map(drafter_counts.get(drafter, 0)).fillna(0).astype(int)
+
+    ordered_tournaments = sorted(
+        tournament_positions, key=tournament_order.get, reverse=True
+    )
+    for tournament_name in ordered_tournaments:
+        stats[tournament_name] = stats["player_first_last"].map(
+            tournament_positions[tournament_name]
+        )
+    stats = stats.sort_values("Season_Points", ascending=False).reset_index(drop=True)
+    stats.insert(0, "Pos", stats["Season_Points"].rank(method="min", ascending=False).astype(int))
+    return stats
+
+def points_gained_frame(year: int) -> pd.DataFrame:
+    files = season_csv_files(year, "drafted_points_result")
+    result = pd.DataFrame(columns=["Draft Round", "Alex", "Dave", "Stu"])
+    if not files:
+        return result
+
+    frames = []
+    for path in files:
+        frame = pd.read_csv(path)
+        frame.columns = [column.lstrip(",") for column in frame.columns]
+        frames.append(frame[["Drafter", "Round", "current_points"]])
+    data = pd.concat(frames, ignore_index=True)
+    data = data[data["Drafter"].isin(["Alex", "Dave", "Stu"])].copy()
+    data["Round"] = pd.to_numeric(data["Round"], errors="coerce")
+    data["current_points"] = pd.to_numeric(data["current_points"], errors="coerce")
+    data = data[data["Round"].between(1, 8)].dropna(subset=["Round", "current_points"])
+    season_average = data.groupby("Round")["current_points"].mean()
+    result = pd.DataFrame({"Draft Round": range(1, 9)})
+    for drafter in ("Alex", "Dave", "Stu"):
+        drafter_average = (
+            data[data["Drafter"] == drafter].groupby("Round")["current_points"].mean()
+        )
+        result[drafter] = result["Draft Round"].map(drafter_average - season_average).round(1)
+    return result
+
+@st.cache_data(ttl=300)
+def load_season_stats(year: int) -> pd.DataFrame:
+    url = f"https://feeds.datagolf.com/historical-raw-data/rounds?tour={DATAGOLF_TOUR}&event_id=all&year={year}&file_format=json&key=57b951c096fc3f4eb093c152f5a5"
+    try:
+        data = requests.get(url).json()
+        rows = []
+        for event in data.values():
+            for round_num in range(1, 5):
+                for player in event["scores"]:
+                    round_data = player.get(f"round_{round_num}")
+                    if round_data:
+                        row = {
+                            "player_name": player["player_name"],
+                            "event_id": int(event["event_id"]),
+                            "event_name": event["event_name"],
+                            "round_num": round_num,
+                        }
+                        row.update(round_data)
+                        rows.append(row)
+        raw = pd.DataFrame(rows)
+        if raw.empty:
+            return raw
+        stats = [
+            "sg_total", "sg_t2g", "sg_ott", "sg_app", "sg_arg",
+            "sg_putt", "gir", "driving_dist", "driving_acc", "score",
+        ]
+        averages = raw.groupby("player_name")[stats].mean().reset_index()
+        averages = averages.rename(columns={"score": "round_score"})
+        averages["Measured Rounds"] = raw.groupby("player_name").size().values
+        averages["player_name"] = averages["player_name"].apply(reformat_name)
+        return averages
+    except Exception as e:
+        st.error(f"Failed to load {year} stats: {e}")
+        return pd.DataFrame()
+
+def render_current_season_tables() -> None:
+    st.header("2027 Season")
+    st.markdown('<a id="season-standings-2027"></a>', unsafe_allow_html=True)
+    st.subheader("Season Standings 2027")
+    st.dataframe(season_summary_frame(CURRENT_SEASON), width="stretch", hide_index=True)
+
+    st.divider()
+    st.markdown('<a id="drafted-players-season-standings-2027"></a>', unsafe_allow_html=True)
+    st.subheader("Drafted Players Season Standings 2027")
+    st.dataframe(
+        player_season_standings_frame(CURRENT_SEASON, full_field=False),
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+    st.markdown('<a id="all-players-season-standings-2027"></a>', unsafe_allow_html=True)
+    st.subheader("All Players Season Standings 2027")
+    st.dataframe(
+        player_season_standings_frame(CURRENT_SEASON, full_field=True),
+        width="stretch",
+        hide_index=True,
+    )
+
+    st.divider()
+    st.markdown('<a id="player-performance-2027"></a>', unsafe_allow_html=True)
+    st.subheader("All Players: Performance 2027")
+    performance_columns = [
+        "player_name", "sg_total", "sg_t2g", "sg_ott", "sg_app", "sg_arg",
+        "sg_putt", "gir", "driving_dist", "driving_acc", "round_score",
+        "Measured Rounds",
+    ]
+    performance = pd.DataFrame(columns=performance_columns)
+    if season_csv_files(CURRENT_SEASON, "full_field_points_results"):
+        performance = load_season_stats(CURRENT_SEASON)
+    if not performance.empty:
+        performance = performance.sort_values("sg_total", ascending=False).reset_index(drop=True)
+    st.dataframe(performance, width="stretch", hide_index=True)
+
+    st.divider()
+    st.markdown('<a id="drafters-points-gained-per-round-2027"></a>', unsafe_allow_html=True)
+    st.subheader("Drafters Points Gained Per Round 2027")
+    st.dataframe(points_gained_frame(CURRENT_SEASON), width="stretch", hide_index=True)
+    st.divider()
+
 def style_drafter_live_rows(row):
     styles = [''] * len(row)  # default no style
     # Columns: ['Round', 'Alex', 'Alex Points', 'Dave', 'Dave Points', 'Stu', 'Stu Points']
@@ -386,6 +659,8 @@ def build_display_name(series_df: pd.DataFrame) -> pd.Series:
         return series_df['player_first_last'].astype(str)
     return pd.Series(np.nan, index=series_df.index)
 
+render_current_season_tables()
+
 dg_pga_live_predictions_df['player_first_last'] = build_display_name(dg_pga_live_predictions_df)
 # dg_pga_live_predictions_df['projected_points'] = (
 #     dg_pga_live_predictions_df['win'] * 25 +
@@ -446,7 +721,7 @@ dg_pga_live_predictions_df = dg_pga_live_predictions_df.sort_values('current_sco
 styled_dg_live = dg_pga_live_predictions_df.style.apply(style_live_rows, axis=1)
 
 # Join draft results with live predictions and calculate projected points
-draft_results = pd.read_csv("AusPGA_draft_results_csv.csv")
+draft_results = pd.read_csv(current_draft_results_file())
 
 merged_players_live_preds_df = pd.merge(draft_results, dg_pga_live_predictions_df, left_on='Player', right_on='player_first_last', how='left')
 # merged_players_live_preds_df['projected_points'] = (
@@ -596,7 +871,7 @@ st.dataframe(styled_dg_live, width='stretch', hide_index=True, column_config={
 st.divider()
 
 # adjust path if needed
-draft_results = pd.read_csv("AusPGA_draft_results_csv.csv")
+draft_results = pd.read_csv(current_draft_results_file())
 
 # Anchor for: Draft Results
 st.markdown('<a id="draft-results"></a>', unsafe_allow_html=True)
@@ -605,11 +880,10 @@ st.dataframe(draft_results, width='stretch', hide_index=True)
 
 # Season standings
 st.markdown('<a id="season-standings"></a>', unsafe_allow_html=True)
-st.subheader("Season Standings")
+st.subheader("Season Standings 2026")
 st.write("Updated December 1st, 2026 after Australian PGA completion.")
 
-import os
-relevant_files = [f for f in os.listdir('.') if 'drafted_points_result' in f and f.endswith('.csv')]
+relevant_files = season_csv_files(ARCHIVE_SEASON, "drafted_points_result")
 
 if relevant_files:
     all_data = []
@@ -822,7 +1096,7 @@ st.divider()
 # Anchor for: 2026 Points System
 st.markdown('<a id="points-2026"></a>', unsafe_allow_html=True)
 st.subheader("2026 Points System")
-points = pd.read_csv("points_2026.csv")
+points = pd.read_csv(season_directory(ARCHIVE_SEASON) / "points_2026.csv")
 # Rename values in Finishing Position column for user-facing display
 points['Finishing Position'] = points['Finishing Position'].replace({
     '1st': 'Win',
@@ -983,13 +1257,13 @@ st.dataframe(dg_pga_pre_tournament_predictions_df.reset_index(drop=True), width=
 # --- Drafted Players Season Standings ---
 st.divider()
 st.markdown('<a id="drafted-players-season-standings"></a>', unsafe_allow_html=True)
-st.subheader("Drafted Players Season Standings")
+st.subheader("Drafted Players Season Standings 2026")
 st.write("Updated December 1st, 2026 after Australian PGA completion.")
 
 # Load all drafted_points_results CSVs
 import re
 # Automatically find all drafted_points_result CSVs and extract tournament names
-csv_files = [f for f in os.listdir('.') if f.endswith('.csv') and 'drafted_points_result' in f]
+csv_files = season_csv_files(ARCHIVE_SEASON, "drafted_points_result")
 dfs = []
 tournament_pos_dicts = {}
 tournament_names = []
@@ -998,7 +1272,7 @@ for f in csv_files:
         df = pd.read_csv(f)
         dfs.append(df)
         # Extract tournament name (first word before underscore)
-        match = re.match(r"([A-Za-z0-9]+)_.*drafted_points_result.*\.csv", f)
+        match = re.match(r"([A-Za-z0-9]+)_.*drafted_points_result.*\.csv", f.name)
         if match:
             tname = match.group(1)
             tournament_names.append(tname)
@@ -1102,12 +1376,12 @@ else:
 # --- All Players Season Standings ---
 st.divider()
 st.markdown('<a id="all-players-season-standings"></a>', unsafe_allow_html=True)
-st.subheader("All Players Season Standings")
+st.subheader("All Players Season Standings 2026")
 st.write("This table includes all players from all tournaments. Updated December 1st, 2026 after Australian PGA completion.")
 
 # Find all full_field_points_results CSVs and extract tourney_num and event_name
 import glob
-full_field_files = [f for f in os.listdir('.') if f.endswith('.csv') and 'full_field_points_results' in f]
+full_field_files = season_csv_files(ARCHIVE_SEASON, "full_field_points_results")
 full_field_dfs = []
 tourney_info = []  # (tourney_num, event_name, file)
 tournament_pos_dicts = {}
@@ -1120,7 +1394,7 @@ for f in full_field_files:
         else:
             tnum = None
         # Use the first word before the underscore in the filename as the short column name
-        short_col = f.split('_')[0]
+        short_col = f.name.split('_')[0]
         tourney_info.append((tnum, short_col, f))
         full_field_dfs.append(df)
         # Build player:pos dict for this tournament using short_col as key
@@ -1488,10 +1762,10 @@ else:
 # --- Drafters Points Gained Per Round ---
 st.divider()
 st.markdown('<a id="drafters-points-gained-per-round"></a>', unsafe_allow_html=True)
-st.subheader("Drafters Points Gained Per Round")
+st.subheader("Drafters Points Gained Per Round 2026")
 st.write("Each value is calculated as drafter average points minus the season average points per drafter for that round. For example, if a drafter's Draft Round 2 value is +1.7, that means per tournament, the golfer they draft in Round 2 has scored an average of 1.7 more points than the other drafters' golfers in Round 2.")
 
-round_gain_files = [f for f in os.listdir('.') if f.endswith('.csv') and 'drafted_points_result' in f]
+round_gain_files = season_csv_files(ARCHIVE_SEASON, "drafted_points_result")
 round_gain_dfs = []
 for f in round_gain_files:
     try:
